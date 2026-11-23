@@ -244,12 +244,24 @@ p.on('accountsChanged',async a=>{W.acct=okA(a&&a[0])?a[0]:null;W.bal=null;W.tok=
 p.on('chainChanged',async c=>{W.chain=c;await readBal();upd();refreshPanel()})}
 async function connect(pv){const p=pv||getProv();W.err='';
 if(!p){W.err='No browser wallet found. Install an EVM wallet such as MetaMask, then reload this page.';return refreshPanel()}
-W.prov=p;try{const a=await p.request({method:'eth_requestAccounts'});W.acct=okA(a&&a[0])?a[0]:null;W.chain=await p.request({method:'eth_chainId'});store.set('ml_wc',1);bind(p);await readBal()}
+W.prov=p;try{const a=await p.request({method:'eth_requestAccounts'});W.acct=okA(a&&a[0])?a[0]:null;W.chain=await p.request({method:'eth_chainId'});store.set('ml_wc',1);bind(p);await readBal();if(W.acct&&W.chain!==CHAIN.id)await switchNet(true)}
 catch(e){W.err=e&&e.code==4001?'The connection request was declined.':'Could not connect. Try again.'}
 upd();refreshPanel()}
-async function switchNet(){W.err='';try{await W.prov.request({method:'wallet_switchEthereumChain',params:[{chainId:CHAIN.id}]})}
-catch(e){if(e&&(e.code==4902||e.code==-32603)){try{await W.prov.request({method:'wallet_addEthereumChain',params:[CHAIN.params]});await W.prov.request({method:'wallet_switchEthereumChain',params:[{chainId:CHAIN.id}]})}catch(x){if(!(x&&x.code==4001))W.err='The network was not added.'}}else if(!(e&&e.code==4001))W.err='Could not switch network.'}
-try{W.chain=await W.prov.request({method:'eth_chainId'})}catch(e){}await readBal();upd();refreshPanel()}
+const wTO=(p,ms)=>new Promise((ok,no)=>{const t=setTimeout(()=>no({code:'timeout'}),ms);Promise.resolve(p).then(v=>{clearTimeout(t);ok(v)},e=>{clearTimeout(t);no(e)})});
+const NETROWS=[['Network name','Robinhood Chain'],['RPC URL','https://rpc.mainnet.chain.robinhood.com'],['Chain ID','4663'],['Symbol','ETH'],['Explorer','https://robinhoodchain.blockscout.com']];
+function netMsg(){const m=W.sErr;return m=='timeout'?'Your wallet did not answer. Open your wallet app and look for a waiting request, or add the network by hand below.':m=='declined'?'You declined the request in your wallet.':m=='failed'?'Your wallet would not switch networks. Add Robinhood Chain by hand with the details below, then reload this page.':''}
+function netCard(why){const m=netMsg();return `<div class="card" style="margin:12px 0;border-color:var(--amb)"><b>Switch to Robinhood Chain</b><p style="color:var(--mut)">${why}</p>${m?`<p class="dn" role="alert">${m}</p>`:''}<button class="btn pri" data-sw="switchnet">Switch network</button><details style="margin-top:12px" ${m?'open':''}><summary style="cursor:pointer">Add the network by hand</summary><p style="color:var(--mut);font-size:13px">In your wallet, open Networks, tap Add network, and enter:</p>${NETROWS.map(r=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)"><div style="min-width:0"><div style="color:var(--mut);font-size:12px">${r[0]}</div><div class="num" style="font-size:13px;word-break:break-all">${r[1]}</div></div><button class="btn" data-ncp="${r[1]}" aria-label="Copy ${r[0]}">Copy</button></div>`).join('')}</details></div>`}
+let swnBusy=false;
+async function switchNet(auto){if(swnBusy||!W.prov)return;swnBusy=true;W.err='';W.sErr='';const rq=(m,p)=>W.prov.request({method:m,params:p});
+try{try{await wTO(rq('wallet_switchEthereumChain',[{chainId:CHAIN.id}]),20000)}
+catch(e){if(e&&(e.code==4001||e.code=='timeout'))throw e;
+await wTO(rq('wallet_addEthereumChain',[CHAIN.params]),30000);
+try{await wTO(rq('wallet_switchEthereumChain',[{chainId:CHAIN.id}]),20000)}catch(z){if(z&&z.code==4001)throw z}}}
+catch(x){if(x&&x.code==4001){if(!auto)W.sErr='declined'}else W.sErr=x&&x.code=='timeout'?'timeout':'failed'}
+try{W.chain=await wTO(rq('eth_chainId',[]),8000)}catch(e){}
+if(W.chain===CHAIN.id)W.sErr='';else if(!W.sErr&&!auto)W.sErr='failed';
+if(W.sErr&&!auto)W.err=netMsg();
+swnBusy=false;await readBal();upd();refreshPanel()}
 /* WalletConnect (phone). Switched on by a free Reown project ID. The SDK loads only when someone taps the button. */
 const WC_PROJECT_ID='948982734ad4cdf03352559b9ee36f0d',WC_SDK_URL='https://cdn.jsdelivr.net/npm/@walletconnect/ethereum-provider@2.17.0/dist/index.umd.js',WC_QR_URL='https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
 const loadJs=u=>new Promise((ok,no)=>{const e=document.createElement('script');e.src=u;e.async=true;e.onload=ok;e.onerror=()=>no(new Error('load'));document.head.append(e)});
@@ -295,7 +307,7 @@ try{const EP=await wcLoad();if(!EP)throw new Error('lib');const cid=parseInt(CHA
 const pv=await EP.init({projectId:WC_PROJECT_ID,optionalChains:[cid,1],rpcMap:{[cid]:RPC},showQrModal:false,metadata:{name:'Kestrel Asset',description:'Swap tokens on Robinhood Chain',url:location.origin,icons:[location.origin+'/favicon.ico']}});
 wcP=pv;pv.on('display_uri',u=>{if(!wcAbort)wcShow(u)});
 await pv.connect();if(wcAbort)return;wcClose();
-await connect(pv);if(W.acct&&W.chain!==CHAIN.id&&W.prov)await switchNet()}
+await connect(pv)}
 catch(e){wcClose();if(!wcAbort)W.err=e&&e.code==4001?'The connection request was declined in your wallet.':e&&(e.message==='lib'||e.message==='load')?'The WalletConnect library could not be loaded. Check your connection and try again.':'WalletConnect could not connect. Try again, or use another wallet.'}
 wcBusy=false;wcDone()}
 async function disconnect(){try{if(W.prov&&W.prov.disconnect)await W.prov.disconnect()}catch(e){}try{await W.prov.request({method:'wallet_revokePermissions',params:[{eth_accounts:{}}]})}catch(e){}
@@ -516,7 +528,7 @@ return{s:age>6*3600?'stale':dev>2?'block':'ok',dev,sym,px:o.px,age}}
 function swapV(){const h=location.hash.slice(6).toUpperCase();if(h&&allC()[h]&&h!==SW.to&&SW.step=='form'&&!SW.quote){SW.to=h;if(SW.from===h)SW.from='ETH'}
 const ks=['KSTRL','ETH',...Object.keys(allC()).filter(k=>k!='ETH'&&k!='KSTRL')],opt=v=>ks.map(k=>{const off=k==='KSTRL'&&!KSTRL_ON;return `<option value="${k}" ${k==v?'selected':''} ${off?'disabled':''}>${off?'KSTRL (launching soon)':k}</option>`}).join(''),ready=W.acct&&W.chain===CHAIN.id,f=SW.step=='form';
 queueMicrotask(swLoadBal);
-const gate=!W.acct?swGate():!ready?'<div class="card" style="margin:12px 0"><b>Switch to Robinhood Chain</b><p style="color:var(--mut)">Your wallet is on another network. Swaps run on Robinhood Chain (4663).</p><button class="btn pri" data-sw="switchnet">Switch network</button></div>':'';
+const gate=!W.acct?swGate():!ready?netCard('Your wallet is on another network. Swaps run on Robinhood Chain (4663).'):'';
 return `<h2 style="margin-top:6px">Swap on Robinhood Chain</h2><span class="pill demo">Unaudited · not tested on mainnet · use a small amount</span><p style="color:var(--mut);max-width:620px">Pick two tokens and an amount. The quote appears on its own. Review it, then sign in your wallet. Pay with plain ETH if you like: Kestrel wraps it for you. Kestrel never holds your funds or keys.</p>
 <div id="swgate">${gate}</div>
 ${swLaunch()}<div class="card" style="margin-top:12px"><div style="color:var(--mut);font-size:13px;margin-bottom:6px">Buy</div><div class="row" style="gap:6px;margin-bottom:12px">${['KSTRL','NVDA','TSLA','AAPL','USDG'].map(k=>k==='KSTRL'&&!KSTRL_ON?'<button class="btn" disabled title="Not launched yet">KSTRL · soon</button>':`<button class="btn${SW.to===k?' pri':''}" data-swto="${k}" ${f?'':'disabled'}>${k}</button>`).join('')}</div><div class="row"><label style="flex:1;min-width:130px">You pay<br><select class="btn" data-swsel="from" style="width:100%" ${f?'':'disabled'}>${opt(SW.from)}</select></label><button class="btn" data-sw="flip" aria-label="Swap direction" style="align-self:end" ${f?'':'disabled'}>⇅</button><label style="flex:1;min-width:130px">You receive<br><select class="btn" data-swsel="to" style="width:100%" ${f?'':'disabled'}>${opt(SW.to)}</select></label></div>
@@ -525,7 +537,7 @@ ${swLaunch()}<div class="card" style="margin-top:12px"><div style="color:var(--m
 <div id="swq">${swBody()}</div>
 ${histH()}
 <p style="color:var(--mut);font-size:12px;margin-top:16px">Router and quoter addresses come from Uniswap’s published Robinhood Chain deployments. Confirm them in the explorer before signing. Swaps of Stock Tokens may be blocked by transfer rules. Multi-hop routes and ETH wrapping use standard calls but have not been run on mainnet by Kestrel.</p>`}
-main.addEventListener('click',e=>{const p=e.target.closest&&e.target.closest('[data-swpct]');if(p){swPct(+p.dataset.swpct);return}const wc=e.target.closest&&e.target.closest('[data-swconn]');if(wc){swConn(wc.dataset.swconn);return}const cp=e.target.closest&&e.target.closest('[data-swcopy]');if(cp){navigator.clipboard?navigator.clipboard.writeText(KSTRL_ADDR).then(()=>toast('Address copied'),()=>toast('Copy blocked')):toast('Copy blocked');return}const sw=e.target.closest&&e.target.closest('[data-swto]');if(sw){if(SW.step!=='form')return;const k=sw.dataset.swto;if(!allC()[k])return;SW.to=k;if(SW.from===k)SW.from='ETH';SW.quote=null;SW.balK='';swRender();swLoadBal();swQueue();return}const t=e.target.closest&&e.target.closest('[data-sw]');if(!t)return;const a=t.dataset.sw;if(a=='ack1'||a=='ack2'||a=='ack3'||a=='ack4'){SW[a]=t.checked;return swRender()}if(t.tagName=='INPUT')return;swAct(a)});
+main.addEventListener('click',e=>{const nc=e.target.closest&&e.target.closest('[data-ncp]');if(nc){const v=nc.dataset.ncp;navigator.clipboard?navigator.clipboard.writeText(v).then(()=>toast('Copied'),()=>toast('Copy blocked')):toast('Copy blocked');return}const p=e.target.closest&&e.target.closest('[data-swpct]');if(p){swPct(+p.dataset.swpct);return}const wc=e.target.closest&&e.target.closest('[data-swconn]');if(wc){swConn(wc.dataset.swconn);return}const cp=e.target.closest&&e.target.closest('[data-swcopy]');if(cp){navigator.clipboard?navigator.clipboard.writeText(KSTRL_ADDR).then(()=>toast('Address copied'),()=>toast('Copy blocked')):toast('Copy blocked');return}const sw=e.target.closest&&e.target.closest('[data-swto]');if(sw){if(SW.step!=='form')return;const k=sw.dataset.swto;if(!allC()[k])return;SW.to=k;if(SW.from===k)SW.from='ETH';SW.quote=null;SW.balK='';swRender();swLoadBal();swQueue();return}const t=e.target.closest&&e.target.closest('[data-sw]');if(!t)return;const a=t.dataset.sw;if(a=='ack1'||a=='ack2'||a=='ack3'||a=='ack4'){SW[a]=t.checked;return swRender()}if(t.tagName=='INPUT')return;swAct(a)});
 main.addEventListener('input',e=>{if(e.target.id=='swamt'){SW.amt=e.target.value;swQueue()}else if(e.target.id=='swslip'){const v=parseFloat(e.target.value);SW.slip=Number.isFinite(v)?v:0.5;if(SW.quote)swPart()}});
 main.addEventListener('change',e=>{const k=e.target.dataset&&e.target.dataset.swsel;if(!k)return;SW[k]=e.target.value;if(k=='from')SW.balK='';swRender();swLoadBal();swQueue()});
 function addInj(){[['OKX Wallet',window.okxwallet],['Bitget Wallet',window.bitkeep&&window.bitkeep.ethereum]].forEach(([n,p])=>{if(p&&p.request&&!wl.some(w=>w.provider===p))wl.push({info:{name:n,uuid:'inj-'+n,icon:''},provider:p})})}
@@ -570,7 +582,7 @@ return t.h?`<a href="${EXPL}/tx/${t.h}" target="_blank" rel="noopener noreferrer
 function walletV(){const head='<h2 style="margin-top:6px">Wallet</h2>';
 if(!W.acct)return head+'<p style="color:var(--mut);max-width:560px">See your balances on Robinhood Chain, your receiving address and recent activity. Connecting only reads; nothing is signed here.</p><div id="swgate">'+swGate()+'</div>';
 if(WV.acct!==W.acct){WV={sel:WV.sel,acct:W.acct,hs:'idle',items:[]}}
-if(W.chain!==CHAIN.id)return head+`<div class="card" style="border-color:var(--amb)"><b>Switch to Robinhood Chain</b><p style="color:var(--mut)">Your wallet is on another network. Switch to Robinhood Chain (4663) to see your balances here.</p><button class="btn pri" data-sw="switchnet">Switch network</button></div>`;
+if(W.chain!==CHAIN.id)return head+netCard('Your wallet is on another network. Switch to Robinhood Chain (4663) to see your balances here.');
 if(WV.hs==='idle'){WV.hs='loading';setTimeout(wvLoad,0)}
 const toks=[['ETH',W.balW!=null?fmtU(W.balW,18,8):(W.bal&&W.bal!=='unavailable'?W.bal.replace(' ETH',''):null),true],...(W.tok||[]).filter(t=>t[0]!=='ETH')].sort((a,b)=>(b[2]?1:0)-(a[2]?1:0)),sel=toks.find(t=>t[0]===WV.sel)||toks[0],bal=sel[1],usd=bal==null?null:wvUsd(sel[0],bal),a=W.acct;
 const act=(txt,k,st)=>`<button class="btn" data-wv="${k}" style="flex:1;padding:16px 10px;border-radius:99px;font:600 17px Inter,sans-serif;${st||''}">${txt}</button>`;
